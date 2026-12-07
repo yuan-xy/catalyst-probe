@@ -2,6 +2,11 @@ name: Catalyst Probe
 
 on:
   workflow_dispatch:
+    inputs:
+      include_intel:
+        description: 同时跑 x86_64 切片（默认只跑 arm64）
+        type: boolean
+        default: false
   push:
     branches: [main]
 
@@ -17,6 +22,9 @@ jobs:
     name: ${{ matrix.os }} / ${{ matrix.arch }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
+    # Intel 机器只留作手动回归：默认 push 只跑 arm64。
+    # 这条判断依赖 matrix，job 级 if 里可以引用（按矩阵实例求值）。
+    if: matrix.manual_only != '1' || (github.event_name == 'workflow_dispatch' && inputs.include_intel)
     strategy:
       fail-fast: false
       matrix:
@@ -24,9 +32,11 @@ jobs:
           - os: macos-15
             arch: arm64
             universal: "1"
+            manual_only: "0"
           - os: macos-15-intel
             arch: x86_64
             universal: "0"
+            manual_only: "1"
 
     env:
       PROBE_REPORT_DIR: ${{ github.workspace }}/probe-report
@@ -57,6 +67,8 @@ jobs:
             xcodebuild -version
             uname -m
             echo '```'
+            echo ""
+            echo "- 矩阵策略：arm64 每次 push；x86_64 仅 workflow_dispatch（勾 \`include_intel\`）"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 1. 门禁 · macOS SDK 里有没有 iOSSupport

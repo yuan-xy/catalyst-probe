@@ -57,7 +57,9 @@
    git push -u origin main
    ```
 
-2. 打开 Actions → `Catalyst Probe` → 等两个 job（`macos-15` arm64、`macos-15-intel` x86_64）跑完。
+2. 打开 Actions → `Catalyst Probe` → 等 job 跑完。
+   - 默认（push）**只跑 `macos-15` / arm64**，约 4 分钟。
+   - 要一并验证 x86_64 切片，走 **Run workflow** 并勾上 `include_intel`；Intel runner（`macos-15-intel`）只在手动触发时才会调度。
 3. 看 Summary 里的表格；需要细节就看 `probe-<arch>` artifact 里的 `*.json` 和 `test.log`。
 
 > 注意：`app_faicad` 已经在 gitcode 上，且根目录的 `.github/workflows/ci.yml` 只跑 ubuntu。**GitHub 只认仓库根的 `.github/workflows/`**，所以这个目录里的 workflow 放进 `app_faicad` 子目录不会被执行——它要么是独立仓，要么把 yml 提到根目录。
@@ -114,7 +116,18 @@ Tests/CatalystProbeTests.swift     5 个用例，2 个是门禁，3 个只记数
 6. **`otool` 的 `LC_BUILD_VERSION` 打的是数字平台号**：MACOS=1、IOS=2、MACCATALYST=6，`grep MACCATALYST` 永远匹配不到。
 7. **bash 变量紧贴中文标点会被吞进变量名**：`$PLATFORM_ID（…` 在 `set -u` 下报 `unbound variable`，必须写 `${PLATFORM_ID}`。
 8. **`macos-14` 已退役**：2026-11-02 起不可用，别写这个 label。Intel 用 `macos-15-intel`。
-9. **成本**：macOS 分钟约 $0.062，Linux 是 $0.006。这个 workflow 只在需要时手动触发（`workflow_dispatch`），别挂在每次 push 上。
+9. **成本**：macOS 分钟约 $0.062，Linux 是 $0.006。所以矩阵默认只调度 arm64（约 4 分钟），Intel runner 只在 `workflow_dispatch` 且勾了 `include_intel` 时才跑（约 6 分钟，且那台机器 WebGL 残废）。
+
+## 为什么默认只跑 arm64（2026-12-07 决策）
+
+x86_64 切片本身不花构建能力——第 7 步在 arm64 runner 上就能用 `ARCHS="arm64 x86_64"` 合成通用二进制并 `lipo` 验证。真正省下的是一整个 job 的 macOS 分钟。依据：
+
+- **最后一款 Intel Mac 已于 2023-06-05 停售**（Intel Mac Pro 被 M2 Ultra 版取代，苹果当天的新闻稿称其"完成 Mac 向 Apple 芯片的过渡"）。
+- **macOS 26 Tahoe（2025-09）是最后一个支持 Intel 的系统**；能装它的 Intel 机型只有四款：MacBook Pro 16″ 2019、MacBook Pro 13″ 2020（四雷雳口）、iMac 27″ 2020、Mac Pro 2019。
+- **macOS 27 Golden Gate（2026-09-14）起纯 Apple silicon**，Intel Mac 只剩约三年安全更新（≈2028）。
+- Rosetta 2 到 macOS 27 为止仍完整可用，且 macOS 26.4+ 会对依赖 Rosetta 的 App 弹升级提示——原生 Catalyst 不受影响，"不再出 x86_64"与"Apple 芯片用户能用"是两件事。
+
+结论：新做的 Mac 版不必再为 Intel 付验证成本；但 `ARCHS` 那条路径留着，需要时几秒就能开。
 
 ## 边界
 
