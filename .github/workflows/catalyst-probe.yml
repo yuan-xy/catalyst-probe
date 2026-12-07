@@ -229,9 +229,14 @@ jobs:
           BIN="$APP/Contents/MacOS/$EXECUTABLE"
           test -x "$BIN" || { echo "::error::可执行文件不在 .app/Contents/MacOS 下：$BIN"; find "$APP" -maxdepth 3; exit 1; }
           lipo -archs "$BIN"
+          # otool 的 LC_BUILD_VERSION 打的是数字平台号：MACOS=1, IOS=2, MACCATALYST=6。
+          PLATFORM_ID="$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f && /platform /{print $2; exit}')"
+          MINOS="$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f && /minos /{print $2; exit}')"
+          SDK_VERSION="$(otool -l "$BIN" | awk '/LC_BUILD_VERSION/{f=1} f && /sdk /{print $2; exit}')"
+          echo "platform=$PLATFORM_ID minos=$MINOS sdk=$SDK_VERSION"
           otool -l "$BIN" | grep -A4 -m1 LC_BUILD_VERSION || true
-          if ! otool -l "$BIN" | grep -q MACCATALYST; then
-            echo "::error::产物不是 MACCATALYST 平台，destination 没生效"
+          if [ "$PLATFORM_ID" != "6" ]; then
+            echo "::error::产物 platform=$PLATFORM_ID（期望 6 = MACCATALYST），destination 没生效"
             exit 1
           fi
           codesign -dv "$APP" 2>&1 | head -5 || true
@@ -241,7 +246,9 @@ jobs:
             echo ""
             echo "- 路径: \`$APP\`"
             echo "- 架构: \`$(lipo -archs "$BIN")\`"
-            echo "- 平台: MACCATALYST"
+            echo "- platform: $PLATFORM_ID（6 = MACCATALYST）"
+            echo "- minos: $MINOS（macabi 三元组里的 iOS 版本，17.0 → macOS 14）"
+            echo "- sdk: $SDK_VERSION"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 7. 通用二进制（arm64 + x86_64）
