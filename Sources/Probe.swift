@@ -40,6 +40,7 @@ enum ProbeStore {
 
 // MARK: - 环境事实
 
+@MainActor
 enum EnvironmentFacts {
     static func snapshot() -> [String: Any] {
         let process = ProcessInfo.processInfo
@@ -101,6 +102,7 @@ func rectString(_ rect: CGRect) -> String {
 
 // MARK: - Metal
 
+@MainActor
 enum MetalFacts {
     static func snapshot() -> [String: Any] {
         guard let device = MTLCreateSystemDefaultDevice() else {
@@ -119,6 +121,7 @@ enum MetalFacts {
 
 // MARK: - WKWebView / WebGL 探针
 
+@MainActor
 enum WebProbe {
     /// 保活：WebProbeRunner 被释放掉，窗口和 WKWebView 就一起没了，回调永远不来。
     private static var retained: WebProbeRunner?
@@ -127,7 +130,7 @@ enum WebProbe {
         let runner = WebProbeRunner { report in
             completion(report)
             // 不能在 finish() 栈里释放 runner（那是 self 自己的方法），推到下一个 runloop。
-            DispatchQueue.main.async { retained = nil }
+            Task { @MainActor in retained = nil }
         }
         retained = runner
         runner.start()
@@ -291,6 +294,7 @@ final class WebProbeRunner: NSObject, WKNavigationDelegate {
 
 // MARK: - 汇总
 
+@MainActor
 enum ProbeReport {
     static func collect() async -> [String: Any] {
         var report = EnvironmentFacts.snapshot()

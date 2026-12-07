@@ -3,6 +3,9 @@ import UIKit
 
 @testable import CatalystProbe
 
+/// Xcode 16 起 XCTest 默认在后台线程跑用例，而 UIKit / WKWebView 必须在主线程碰。
+/// 这里整类标 @MainActor，否则 Main Thread Checker 会直接 abort 进程。
+@MainActor
 final class CatalystTargetTests: XCTestCase {
 
     /// 门禁：测试进程本身确实是 macCatalyst 目标。

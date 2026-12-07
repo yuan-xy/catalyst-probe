@@ -36,6 +36,7 @@ struct ProbeScreen: View {
         .task { await runOnce() }
     }
 
+    @MainActor
     private func runOnce() async {
         let report = await ProbeReport.collect()
         // 被 xcodebuild test 当 host 拉起时是 app_host；CI 的单独启动冒烟才是 app_launch。
