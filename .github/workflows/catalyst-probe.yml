@@ -79,29 +79,64 @@ jobs:
             echo "- iOSSupport/UIKit: 存在"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: 2. 门禁 · macabi 三元组能编 C / C++ / Swift
+      - name: 2. 门禁 · macabi 三元组能编 Objective-C / C++ / Swift
         run: |
           set -euo pipefail
           SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          SUPPORT="$SDK/System/iOSSupport"
           TMP="$(mktemp -d)"
-          printf 'int probe_c(void) { return 42; }\n' > "$TMP/probe.c"
-          printf 'extern "C" int probe_cpp() { return 7; }\n' > "$TMP/probe.cpp"
+          mkdir -p "$PROBE_REPORT_DIR"
+          echo "--- iOSSupport 布局 ---"
+          ls "$SUPPORT" || true
+          ls "$SUPPORT/usr" 2>/dev/null || true
+
+          # 必须真用系统头才证明框架搜索路径可用；上一版只编了个空函数，等于没验。
+          printf '#import <UIKit/UIKit.h>\nint probe_objc(void) { return 0; }\n' > "$TMP/probe.m"
+          printf '#include <vector>\nextern "C" int probe_cpp(void) { std::vector<int> v{1,2,3}; return (int)v.size(); }\n' > "$TMP/probe.cpp"
           printf 'import UIKit\nimport WebKit\n' > "$TMP/probe.swift"
+
+          # 裸 clang / swiftc 不会自己加 iOSSupport 的搜索路径（那是 Xcode 传的），这里显式补。
+          FRAMEWORK_FLAGS=(-F "$SUPPORT/System/Library/Frameworks" -I "$SUPPORT/usr/include")
+
           {
+            echo ""
             echo "### 门禁 2 · macabi 三元组"
             echo ""
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
           for ARCH in arm64 x86_64; do
             TRIPLE="${ARCH}-apple-ios${IOS_DEPLOYMENT_TARGET}-macabi"
             echo "--- $TRIPLE"
-            xcrun --sdk macosx clang -target "$TRIPLE" -isysroot "$SDK" -c "$TMP/probe.c" -o "$TMP/c-$ARCH.o"
-            file "$TMP/c-$ARCH.o"
-            xcrun --sdk macosx clang++ -target "$TRIPLE" -isysroot "$SDK" -std=c++17 -stdlib=libc++ -c "$TMP/probe.cpp" -o "$TMP/cpp-$ARCH.o"
-            xcrun --sdk macosx swiftc -target "$TRIPLE" -sdk "$SDK" -typecheck "$TMP/probe.swift"
-            echo "OK: $TRIPLE" | tee -a "$GITHUB_STEP_SUMMARY"
+            xcrun --sdk macosx clang -target "$TRIPLE" -isysroot "$SDK" "${FRAMEWORK_FLAGS[@]}" \
+              -c "$TMP/probe.m" -o "$TMP/objc-$ARCH.o"
+            xcrun --sdk macosx clang++ -target "$TRIPLE" -isysroot "$SDK" -std=c++17 -stdlib=libc++ "${FRAMEWORK_FLAGS[@]}" \
+              -c "$TMP/probe.cpp" -o "$TMP/cpp-$ARCH.o"
+            lipo -info "$TMP/objc-$ARCH.o" "$TMP/cpp-$ARCH.o"
+            echo "OK: $TRIPLE (objc + c++)" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+
+          # 裸 swiftc 只作诊断：真正的 Swift 门禁是第 5 步的 xcodebuild。
+          SWIFT_RAW="pass"
+          for ARCH in arm64 x86_64; do
+            TRIPLE="${ARCH}-apple-ios${IOS_DEPLOYMENT_TARGET}-macabi"
+            set +e
+            xcrun --sdk macosx swiftc -target "$TRIPLE" -sdk "$SDK" "${FRAMEWORK_FLAGS[@]}" \
+              -typecheck "$TMP/probe.swift" > "$TMP/swift-$ARCH.log" 2>&1
+            ST=$?
+            set -e
+            if [ "$ST" -ne 0 ]; then
+              SWIFT_RAW="fail"
+              echo "::warning::裸 swiftc 编 $TRIPLE 失败（诊断项，不影响门禁）"
+              cat "$TMP/swift-$ARCH.log"
+              echo "--- UIKit swiftinterface 实际位置 ---"
+              find "$SUPPORT" -maxdepth 6 -name "UIKit.swiftinterface" 2>/dev/null | head -5 || true
+            else
+              echo "OK: $TRIPLE (swift -typecheck)"
+            fi
           done
           echo '```' >> "$GITHUB_STEP_SUMMARY"
+          printf '{"macabi_objc": "pass", "macabi_cpp": "pass", "macabi_swift_raw": "%s"}\n' "$SWIFT_RAW" > "$PROBE_REPORT_DIR/gate_triple.json"
 
       - name: 3. 诊断（不计入成败）· SwiftPM 能否直接产 macabi
         id: swiftpm
