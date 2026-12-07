@@ -18,25 +18,45 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # 矩阵在这里算，不是在 probe 里写死两条。
+  # 原因：jobs.<job_id>.if 求值时矩阵还没展开，引用 matrix 会直接判 workflow 文件非法
+  # （报 Unrecognized named-value: 'matrix'）。所以要在源头决定 Intel 进不进矩阵。
+  plan:
+    name: 规划矩阵
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      matrix: ${{ steps.m.outputs.matrix }}
+    steps:
+      - id: m
+        run: |
+          set -euo pipefail
+          ARM64='{"os":"macos-15","arch":"arm64","universal":"1"}'
+          INTEL='{"os":"macos-15-intel","arch":"x86_64","universal":"0"}'
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.include_intel }}" = "true" ]; then
+            MATRIX="{\"include\":[${ARM64},${INTEL}]}"
+            echo "矩阵：arm64 + x86_64（手动触发，已勾 include_intel）"
+          else
+            MATRIX="{\"include\":[${ARM64}]}"
+            echo "矩阵：仅 arm64（Intel 需要 workflow_dispatch 并勾 include_intel）"
+          fi
+          echo "matrix=${MATRIX}" >> "$GITHUB_OUTPUT"
+          {
+            echo "### 矩阵"
+            echo ""
+            echo '```'
+            echo "$MATRIX"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
   probe:
     name: ${{ matrix.os }} / ${{ matrix.arch }}
+    needs: plan
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
-    # Intel 机器只留作手动回归：默认 push 只跑 arm64。
-    # 这条判断依赖 matrix，job 级 if 里可以引用（按矩阵实例求值）。
-    if: matrix.manual_only != '1' || (github.event_name == 'workflow_dispatch' && inputs.include_intel)
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: macos-15
-            arch: arm64
-            universal: "1"
-            manual_only: "0"
-          - os: macos-15-intel
-            arch: x86_64
-            universal: "0"
-            manual_only: "1"
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
 
     env:
       PROBE_REPORT_DIR: ${{ github.workspace }}/probe-report
