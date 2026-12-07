@@ -4,6 +4,24 @@
 
 它不碰 `app_faicad` 的任何代码，只用一个空壳 App + 一个 XCTest Bundle + 一段 JS 探针，把这件事拆成四道门禁和一组数据点。
 
+## 实测结果（2026-12-07，run #6）
+
+| 项 | macos-15（arm64，3 核 M1 / 7 GB） | macos-15-intel（x86_64，4 核 / 14 GB） |
+|---|---|---|
+| 1. SDK 有 iOSSupport | ✅（MacOSX15.5.sdk） | ✅ |
+| 2. macabi 编 ObjC / C++ / Swift | ✅ 双架构 | ✅ 双架构 |
+| 3. 构建 Catalyst .app | ✅ platform 6 / minos 17.0 | ✅ |
+| 4. `xcodebuild test` | ✅ **5/5 通过，1.8 s** | ✅ 5/5（修掉误判后） |
+| 7. 通用二进制 | ✅ arm64 + x86_64 | —（矩阵跳过） |
+| Metal | ✅ `Apple Paravirtual device`，unified | ✅ 同样，非 unified |
+| WebGL | ✅ WebGL 2，`Apple GPU`，maxTexture 16384 | ⚠️ context 能建，`getParameter` 全 null |
+| rAF | 40 帧 / 713 ms ≈ **56 fps** | 21 帧 / 721 ms ≈ 29 fps |
+| 屏幕 | 1024×768 @1x（非 Retina） | 1920×1080 @1x |
+| idiom | `pad`（iPad idiom，不是 `mac`） | `pad` |
+| SwiftPM 直产 macabi | ✅ 空包 / `import UIKit` 都过 | ✅ |
+
+结论：**arm64 runner 能承担 Catalyst 的编译门禁 + 逻辑测试 + 有限渲染验证**；Intel runner 只适合出 x86_64 切片。CI 是 1x 非 Retina、固定分辨率、半虚拟 GPU（arm64 可跑 WebGL2，Intel 残废），所以视觉与性能结论必须真机。
+
 ## 四道门禁
 
 | 门 | 验什么 | 判据 |
@@ -91,8 +109,12 @@ Tests/CatalystProbeTests.swift     5 个用例，2 个是门禁，3 个只记数
 1. **环境变量进不了测试进程**：`xcodebuild test` 不会把 shell 的 env 原样传进 test runner。用 `TEST_RUNNER_` 前缀，xcodebuild 会剥掉前缀再传给 runner。workflow 里是 `export TEST_RUNNER_PROBE_REPORT_DIR=…`，代码里两个名字都读。
 2. **Catalyst 的 `TEST_HOST` 形状不同**：iOS 是 `App.app/App`，Catalyst 是 `App.app/Contents/MacOS/App`。让 xcodegen 自动推断会写成 iOS 形状。
 3. **签名**：不用任何证书，`CODE_SIGN_IDENTITY=-`（ad-hoc）就够 macOS 执行与跑测试。公证/分发是另一回事，本工程不涉及。
-4. **`macos-14` 已退役**：2026-11-02 起不可用，别写这个 label。Intel 用 `macos-15-intel`。
-5. **成本**：macOS 分钟约 $0.062，Linux 是 $0.006。这个 workflow 只在需要时手动触发（`workflow_dispatch`），别挂在每次 push 上。
+4. **Xcode 16 起 XCTest 默认在后台线程跑用例**：一碰 `UIApplication` / `UIScreen` / `WKWebView` 就触发 Main Thread Checker，进程被 abort（`__ASSERT_API_MUST_BE_CALLED_FROM_MAIN_THREAD_FAILED__`）。测试类必须标 `@MainActor`。这条是第一次真跑踩出来的。
+5. **`NSStringFromCGRect` 在 macCatalyst 上不可用**（被 `NSCoder.string(for:)` 取代），编译直接报 error。工程里改成手拼 `"x,y,w,h"`。
+6. **`otool` 的 `LC_BUILD_VERSION` 打的是数字平台号**：MACOS=1、IOS=2、MACCATALYST=6，`grep MACCATALYST` 永远匹配不到。
+7. **bash 变量紧贴中文标点会被吞进变量名**：`$PLATFORM_ID（…` 在 `set -u` 下报 `unbound variable`，必须写 `${PLATFORM_ID}`。
+8. **`macos-14` 已退役**：2026-11-02 起不可用，别写这个 label。Intel 用 `macos-15-intel`。
+9. **成本**：macOS 分钟约 $0.062，Linux 是 $0.006。这个 workflow 只在需要时手动触发（`workflow_dispatch`），别挂在每次 push 上。
 
 ## 边界
 
