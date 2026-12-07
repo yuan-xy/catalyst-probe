@@ -1,0 +1,344 @@
+name: Catalyst Probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: catalyst-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: ${{ matrix.os }} / ${{ matrix.arch }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            universal: "1"
+          - os: macos-15-intel
+            arch: x86_64
+            universal: "0"
+
+    env:
+      PROBE_REPORT_DIR: ${{ github.workspace }}/probe-report
+      IOS_DEPLOYMENT_TARGET: "17.0"
+      ARCH: ${{ matrix.arch }}
+
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 0. 机器指纹
+        run: |
+          set -euo pipefail
+          echo "uname: $(uname -m)"
+          sysctl -n machdep.cpu.brand_string || true
+          echo "memory: $(sysctl -n hw.memsize | awk '{printf "%.1f GB", $1/1024/1024/1024}')"
+          sw_vers
+          xcodebuild -version
+          echo "developer-dir: $(xcode-select -p)"
+          ls -d /Applications/Xcode*.app || true
+          xcodebuild -showsdks || true
+          {
+            echo "### 机器指纹 — \`${{ matrix.os }}\` / ${{ matrix.arch }}"
+            echo ""
+            echo '```'
+            sw_vers
+            xcodebuild -version
+            uname -m
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 1. 门禁 · macOS SDK 里有没有 iOSSupport
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          echo "SDK=$SDK"
+          echo "sdk-version=$(xcrun --sdk macosx --show-sdk-version)"
+          if [ ! -d "$SDK/System/iOSSupport/System/Library/Frameworks/UIKit.framework" ]; then
+            echo "::error::macOS SDK 里没有 System/iOSSupport/UIKit.framework，这台 runner 编不了 Catalyst"
+            exit 1
+          fi
+          echo "OK: iOSSupport/UIKit 存在"
+          ls "$SDK/System/iOSSupport/System/Library/Frameworks" | head -20
+          {
+            echo "### 门禁 1 · SDK"
+            echo ""
+            echo "- SDK: \`$SDK\`"
+            echo "- 版本: $(xcrun --sdk macosx --show-sdk-version)"
+            echo "- iOSSupport/UIKit: 存在"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 2. 门禁 · macabi 三元组能编 C / C++ / Swift
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          TMP="$(mktemp -d)"
+          printf 'int probe_c(void) { return 42; }\n' > "$TMP/probe.c"
+          printf 'extern "C" int probe_cpp() { return 7; }\n' > "$TMP/probe.cpp"
+          printf 'import UIKit\nimport WebKit\n' > "$TMP/probe.swift"
+          {
+            echo "### 门禁 2 · macabi 三元组"
+            echo ""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          for ARCH in arm64 x86_64; do
+            TRIPLE="${ARCH}-apple-ios${IOS_DEPLOYMENT_TARGET}-macabi"
+            echo "--- $TRIPLE"
+            xcrun --sdk macosx clang -target "$TRIPLE" -isysroot "$SDK" -c "$TMP/probe.c" -o "$TMP/c-$ARCH.o"
+            file "$TMP/c-$ARCH.o"
+            xcrun --sdk macosx clang++ -target "$TRIPLE" -isysroot "$SDK" -std=c++17 -stdlib=libc++ -c "$TMP/probe.cpp" -o "$TMP/cpp-$ARCH.o"
+            xcrun --sdk macosx swiftc -target "$TRIPLE" -sdk "$SDK" -typecheck "$TMP/probe.swift"
+            echo "OK: $TRIPLE" | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 3. 诊断（不计入成败）· SwiftPM 能否直接产 macabi
+        id: swiftpm
+        continue-on-error: true
+        run: |
+          set -euo pipefail
+          SDK="$(xcrun --sdk macosx --show-sdk-path)"
+          mkdir -p .diag/Sources/Probe
+          cat > .diag/Package.swift <<'EOF'
+          // swift-tools-version:5.9
+          import PackageDescription
+          let package = Package(
+              name: "Probe",
+              platforms: [.iOS(.v17)],
+              targets: [.executableTarget(name: "Probe", path: "Sources/Probe")]
+          )
+          EOF
+          printf 'print("probe")\n' > .diag/Sources/Probe/main.swift
+          mkdir -p "$PROBE_REPORT_DIR"
+          set +e
+          swift build --package-path .diag \
+            --triple "${ARCH:-arm64}-apple-ios${IOS_DEPLOYMENT_TARGET}-macabi" \
+            --sdk "$SDK" > .diag/swiftpm.log 2>&1
+          STATUS=$?
+          set -e
+          tail -40 .diag/swiftpm.log || true
+          if [ "$STATUS" -eq 0 ]; then
+            printf '{"swiftpm_macabi": "pass"}\n' > "$PROBE_REPORT_DIR/swiftpm.json"
+          else
+            printf '{"swiftpm_macabi": "fail", "swiftpm_exit": %s}\n' "$STATUS" > "$PROBE_REPORT_DIR/swiftpm.json"
+          fi
+          {
+            echo ""
+            echo "### 诊断 · SwiftPM 直产 macabi（不计入成败）"
+            echo ""
+            echo "- 退出码: $STATUS（0 = Package.swift 可直接编 macabi，非 0 就走 xcodeproj 薄壳）"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+      - name: 4. 生成 Xcode 工程
+        run: |
+          set -euo pipefail
+          command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+          xcodegen --version
+          xcodegen generate --spec project.yml
+          xcodebuild -list -project CatalystProbe.xcodeproj
+
+      - name: 5. 门禁 · 构建 Catalyst 产物
+        run: |
+          set -euo pipefail
+          set -o pipefail
+          xcodebuild build \
+            -project CatalystProbe.xcodeproj \
+            -scheme CatalystProbe \
+            -configuration Debug \
+            -destination "platform=macOS,variant=Mac Catalyst,arch=${{ matrix.arch }}" \
+            -derivedDataPath "$PWD/build" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee "build-${{ matrix.arch }}.log"
+
+      - name: 6. 门禁 · 产物确实是 macabi
+        run: |
+          set -euo pipefail
+          APP="$(find "$PWD/build/Build/Products" -maxdepth 2 -type d -name 'CatalystProbe.app' | head -1)"
+          if [ -z "$APP" ]; then
+            echo "::error::没找到 Catalyst 产物"
+            find "$PWD/build/Build/Products" -maxdepth 2 || true
+            exit 1
+          fi
+          echo "APP=$APP"
+          EXECUTABLE="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$APP/Contents/Info.plist")"
+          BIN="$APP/Contents/MacOS/$EXECUTABLE"
+          test -x "$BIN" || { echo "::error::可执行文件不在 .app/Contents/MacOS 下：$BIN"; find "$APP" -maxdepth 3; exit 1; }
+          lipo -archs "$BIN"
+          otool -l "$BIN" | grep -A4 -m1 LC_BUILD_VERSION || true
+          if ! otool -l "$BIN" | grep -q MACCATALYST; then
+            echo "::error::产物不是 MACCATALYST 平台，destination 没生效"
+            exit 1
+          fi
+          codesign -dv "$APP" 2>&1 | head -5 || true
+          {
+            echo ""
+            echo "### 门禁 3 · 构建产物"
+            echo ""
+            echo "- 路径: \`$APP\`"
+            echo "- 架构: \`$(lipo -archs "$BIN")\`"
+            echo "- 平台: MACCATALYST"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 7. 通用二进制（arm64 + x86_64）
+        if: matrix.universal == '1'
+        run: |
+          set -euo pipefail
+          xcodebuild build \
+            -project CatalystProbe.xcodeproj \
+            -scheme CatalystProbe \
+            -configuration Release \
+            -destination "platform=macOS,variant=Mac Catalyst" \
+            -derivedDataPath "$PWD/build-universal" \
+            ARCHS="arm64 x86_64" \
+            ONLY_ACTIVE_ARCH=NO \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGNING_ALLOWED=NO \
+            2>&1 | tee universal.log
+          APP="$(find "$PWD/build-universal/Build/Products" -maxdepth 2 -type d -name 'CatalystProbe.app' | head -1)"
+          BIN="$APP/Contents/MacOS/CatalystProbe"
+          ARCHS_FOUND="$(lipo -archs "$BIN")"
+          echo "universal archs: $ARCHS_FOUND"
+          # lipo 的切片顺序不保证，别用字符串相等判断。
+          for SLICE in arm64 x86_64; do
+            case " $ARCHS_FOUND " in
+              *" $SLICE "*) echo "OK: $SLICE" ;;
+              *) echo "::error::通用二进制缺 $SLICE 切片（实际：$ARCHS_FOUND）"; exit 1 ;;
+            esac
+          done
+          {
+            echo ""
+            echo "### 通用二进制"
+            echo ""
+            echo "- \`lipo -archs\`: \`$ARCHS_FOUND\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 8. 门禁 · 在 CI 上跑测试（核心问题）
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROBE_REPORT_DIR"
+          # runner 是即弃的，这个路径本来就不存在，不需要先删。
+          # xcodebuild 不会把 shell 的 env 直接给 test runner；TEST_RUNNER_ 前缀是官方通道。
+          export TEST_RUNNER_PROBE_REPORT_DIR="$PROBE_REPORT_DIR"
+          set +e
+          xcodebuild test \
+            -project CatalystProbe.xcodeproj \
+            -scheme CatalystProbe \
+            -configuration Debug \
+            -destination "platform=macOS,variant=Mac Catalyst,arch=${{ matrix.arch }}" \
+            -derivedDataPath "$PWD/build" \
+            -resultBundlePath "$PWD/TestResults-${{ matrix.arch }}.xcresult" \
+            CODE_SIGN_IDENTITY="-" \
+            CODE_SIGN_STYLE=Manual \
+            DEVELOPMENT_TEAM="" \
+            2>&1 | tee test.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          echo "xcodebuild test exit=$STATUS"
+          ls -la "$PROBE_REPORT_DIR" || true
+          exit "$STATUS"
+
+      - name: 9. 启动冒烟（GUI 进程，失败只告警）
+        run: |
+          set -euo pipefail
+          APP="$(find "$PWD/build/Build/Products" -maxdepth 2 -type d -name 'CatalystProbe.app' | head -1)"
+          BIN="$APP/Contents/MacOS/CatalystProbe"
+          rm -f "$PROBE_REPORT_DIR/app_launch.json"
+          PROBE_REPORT_DIR="$PROBE_REPORT_DIR" PROBE_EXIT_AFTER_RUN=1 "$BIN" > app-launch.log 2>&1 &
+          PID=$!
+          for _ in $(seq 1 45); do
+            [ -f "$PROBE_REPORT_DIR/app_launch.json" ] && break
+            sleep 1
+          done
+          kill "$PID" 2>/dev/null || true
+          echo "--- app stdout ---"
+          cat app-launch.log || true
+          echo "--- 会话诊断 ---"
+          launchctl managername || true
+          who || true
+          if [ -f "$PROBE_REPORT_DIR/app_launch.json" ]; then
+            echo "OK: GUI 进程起来了并写回了报告"
+            echo "- GUI 启动冒烟: 通过" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::GUI 进程没写回报告（多半是无 Aqua 会话），不影响门禁结论"
+            echo "- GUI 启动冒烟: 未通过（无前台会话），交互验证需真机" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: 9b. 截图能力（失败只告警）
+        run: |
+          set -euo pipefail
+          mkdir -p "$PROBE_REPORT_DIR"
+          if screencapture -x "$PROBE_REPORT_DIR/screen.png" 2> screencapture.log; then
+            echo "OK: screencapture 可用"
+            echo "- screencapture: 可用" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::screencapture 失败，CI 上不要依赖截图"
+            cat screencapture.log || true
+            echo "- screencapture: 不可用（缺屏幕录制权限）" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          rm -f "$PROBE_REPORT_DIR/screen.png"
+
+      - name: 10. 汇总探针结果
+        if: always()
+        run: |
+          set -euo pipefail
+          command -v jq >/dev/null 2>&1 || brew install jq
+          shopt -s nullglob
+          FILES=("$PROBE_REPORT_DIR"/*.json)
+          if [ ${#FILES[@]} -eq 0 ]; then
+            {
+              echo ""
+              echo "### 汇总 — 没有拿到任何探针结果"
+              echo ""
+              echo "前置门禁就红了，先看上面的步骤日志。"
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          jq -s 'add' "${FILES[@]}" > probe-summary.json
+          {
+            echo ""
+            echo "### 探针结果 — \`${{ matrix.os }}\` / ${{ matrix.arch }}"
+            echo ""
+            echo "| 项 | 值 |"
+            echo "| --- | --- |"
+            jq -r 'to_entries
+              | map(select(.key != "check" and .key != "recorded_at"))
+              | sort_by(.key)
+              | .[]
+              | "| \(.key) | \((.value
+                    | if type == "object" or type == "array" then tojson
+                      elif type == "boolean" then (if . then "true" else "false" end)
+                      else tostring end) | gsub("\\|"; "\\|")) |"' probe-summary.json
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "--- 合并结果 ---"
+          cat probe-summary.json
+
+      - name: 11. 归档
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: probe-${{ matrix.arch }}
+          retention-days: 7
+          if-no-files-found: warn
+          path: |
+            probe-report/
+            probe-summary.json
+            build-*.log
+            test.log
+            universal.log
+            app-launch.log
+            screencapture.log
+            TestResults-*.xcresult

@@ -1,0 +1,18 @@
+# xcodegen 产物
+*.xcodeproj
+*.xcworkspace
+Sources/Info.plist
+Tests/Info.plist
+
+# 构建 / 报告
+build/
+build-universal/
+probe-report/
+probe-summary.json
+.diag/
+*.xcresult
+*.log
+
+# SwiftPM
+.swiftpm/
+.build/
