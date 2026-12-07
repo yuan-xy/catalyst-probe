@@ -185,8 +185,8 @@ jobs:
             echo ""
             echo "### 诊断 · SwiftPM 直产 macabi（不计入成败）"
             echo ""
-            echo "- 空包: $PLAIN_VERDICT（exit $PLAIN_STATUS）"
-            echo "- import UIKit: $UIKIT_VERDICT（exit $UIKIT_STATUS）"
+            echo "- 空包: ${PLAIN_VERDICT}（exit ${PLAIN_STATUS}）"
+            echo "- import UIKit: ${UIKIT_VERDICT}（exit ${UIKIT_STATUS}）"
             echo ""
             echo "pass 意味着共享包可以继续用 Package.swift 当唯一真源，不必为 Mac 另建一套源码。"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -236,7 +236,7 @@ jobs:
           echo "platform=$PLATFORM_ID minos=$MINOS sdk=$SDK_VERSION"
           otool -l "$BIN" | grep -A4 -m1 LC_BUILD_VERSION || true
           if [ "$PLATFORM_ID" != "6" ]; then
-            echo "::error::产物 platform=$PLATFORM_ID（期望 6 = MACCATALYST），destination 没生效"
+            echo "::error::产物 platform=${PLATFORM_ID}（期望 6 = MACCATALYST），destination 没生效"
             exit 1
           fi
           codesign -dv "$APP" 2>&1 | head -5 || true
@@ -246,9 +246,9 @@ jobs:
             echo ""
             echo "- 路径: \`$APP\`"
             echo "- 架构: \`$(lipo -archs "$BIN")\`"
-            echo "- platform: $PLATFORM_ID（6 = MACCATALYST）"
-            echo "- minos: $MINOS（macabi 三元组里的 iOS 版本，17.0 → macOS 14）"
-            echo "- sdk: $SDK_VERSION"
+            echo "- platform: ${PLATFORM_ID}（6 = MACCATALYST）"
+            echo "- minos: ${MINOS}（macabi 三元组里的 iOS 版本，17.0 → macOS 14）"
+            echo "- sdk: ${SDK_VERSION}"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: 7. 通用二进制（arm64 + x86_64）
@@ -274,7 +274,7 @@ jobs:
           for SLICE in arm64 x86_64; do
             case " $ARCHS_FOUND " in
               *" $SLICE "*) echo "OK: $SLICE" ;;
-              *) echo "::error::通用二进制缺 $SLICE 切片（实际：$ARCHS_FOUND）"; exit 1 ;;
+              *) echo "::error::通用二进制缺 $SLICE 切片（实际：${ARCHS_FOUND}）"; exit 1 ;;
             esac
           done
           {
