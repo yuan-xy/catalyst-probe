@@ -48,7 +48,7 @@ final class CatalystTargetTests: XCTestCase {
             "application_state": applicationStateName(UIApplication.shared.applicationState),
             "window_is_key": window.isKeyWindow,
             "window_screen_present": window.screen != nil,
-            "screen_bounds": NSStringFromCGRect(UIScreen.main.bounds),
+            "screen_bounds": rectString(UIScreen.main.bounds),
             "screen_scale": Double(UIScreen.main.scale),
             "screen_native_scale": Double(UIScreen.main.nativeScale),
         ])

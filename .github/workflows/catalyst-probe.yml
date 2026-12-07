@@ -144,7 +144,9 @@ jobs:
         run: |
           set -euo pipefail
           SDK="$(xcrun --sdk macosx --show-sdk-path)"
-          mkdir -p .diag/Sources/Probe
+          SUPPORT="$SDK/System/iOSSupport"
+          TRIPLE="${ARCH}-apple-ios${IOS_DEPLOYMENT_TARGET}-macabi"
+          mkdir -p .diag/Sources/Probe "$PROBE_REPORT_DIR"
           cat > .diag/Package.swift <<'EOF'
           // swift-tools-version:5.9
           import PackageDescription
@@ -154,25 +156,39 @@ jobs:
               targets: [.executableTarget(name: "Probe", path: "Sources/Probe")]
           )
           EOF
+
+          # 基线：空 main，只验 SwiftPM 认不认这个 triple。
           printf 'print("probe")\n' > .diag/Sources/Probe/main.swift
-          mkdir -p "$PROBE_REPORT_DIR"
           set +e
-          swift build --package-path .diag \
-            --triple "${ARCH:-arm64}-apple-ios${IOS_DEPLOYMENT_TARGET}-macabi" \
-            --sdk "$SDK" > .diag/swiftpm.log 2>&1
-          STATUS=$?
+          swift build --package-path .diag --triple "$TRIPLE" --sdk "$SDK" > .diag/swiftpm-plain.log 2>&1
+          PLAIN_STATUS=$?
           set -e
-          tail -40 .diag/swiftpm.log || true
-          if [ "$STATUS" -eq 0 ]; then
-            printf '{"swiftpm_macabi": "pass"}\n' > "$PROBE_REPORT_DIR/swiftpm.json"
-          else
-            printf '{"swiftpm_macabi": "fail", "swiftpm_exit": %s}\n' "$STATUS" > "$PROBE_REPORT_DIR/swiftpm.json"
-          fi
+          echo "--- plain exit=$PLAIN_STATUS ---"
+          tail -20 .diag/swiftpm-plain.log || true
+
+          # 真正要问的：包里的源码 import UIKit 还能不能编过去。
+          printf 'import UIKit\nprint(UIApplication.self)\n' > .diag/Sources/Probe/main.swift
+          set +e
+          swift build --package-path .diag --triple "$TRIPLE" --sdk "$SDK" \
+            -Xswiftc -F -Xswiftc "$SUPPORT/System/Library/Frameworks" \
+            -Xlinker -F -Xlinker "$SUPPORT/System/Library/Frameworks" > .diag/swiftpm-uikit.log 2>&1
+          UIKIT_STATUS=$?
+          set -e
+          echo "--- uikit exit=$UIKIT_STATUS ---"
+          tail -30 .diag/swiftpm-uikit.log || true
+
+          PLAIN_VERDICT="fail"; [ "$PLAIN_STATUS" -eq 0 ] && PLAIN_VERDICT="pass"
+          UIKIT_VERDICT="fail"; [ "$UIKIT_STATUS" -eq 0 ] && UIKIT_VERDICT="pass"
+          printf '{"swiftpm_plain": "%s", "swiftpm_plain_exit": %s, "swiftpm_uikit": "%s", "swiftpm_uikit_exit": %s}\n' \
+            "$PLAIN_VERDICT" "$PLAIN_STATUS" "$UIKIT_VERDICT" "$UIKIT_STATUS" > "$PROBE_REPORT_DIR/swiftpm.json"
           {
             echo ""
             echo "### 诊断 · SwiftPM 直产 macabi（不计入成败）"
             echo ""
-            echo "- 退出码: $STATUS（0 = Package.swift 可直接编 macabi，非 0 就走 xcodeproj 薄壳）"
+            echo "- 空包: $PLAIN_VERDICT（exit $PLAIN_STATUS）"
+            echo "- import UIKit: $UIKIT_VERDICT（exit $UIKIT_STATUS）"
+            echo ""
+            echo "pass 意味着共享包可以继续用 Package.swift 当唯一真源，不必为 Mac 另建一套源码。"
           } >> "$GITHUB_STEP_SUMMARY"
           exit 0
 

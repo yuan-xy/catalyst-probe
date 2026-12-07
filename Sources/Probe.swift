@@ -63,11 +63,11 @@ enum EnvironmentFacts {
 
         facts["idiom"] = idiomName(UIDevice.current.userInterfaceIdiom)
         facts["app_state"] = applicationStateName(UIApplication.shared.applicationState)
-        facts["screen_bounds"] = NSStringFromCGRect(UIScreen.main.bounds)
+        facts["screen_bounds"] = rectString(UIScreen.main.bounds)
         // CGFloat 直接塞进 JSONSerialization 不稳，统一转 Double。
         facts["screen_scale"] = Double(UIScreen.main.scale)
         facts["screen_native_scale"] = Double(UIScreen.main.nativeScale)
-        facts["screen_native_bounds"] = NSStringFromCGRect(UIScreen.main.nativeBounds)
+        facts["screen_native_bounds"] = rectString(UIScreen.main.nativeBounds)
         return facts
     }
 
@@ -92,6 +92,11 @@ func applicationStateName(_ state: UIApplication.State) -> String {
     case .background: return "background"
     @unknown default: return "unknown(\(state.rawValue))"
     }
+}
+
+/// NSStringFromCGRect 在 macCatalyst 上不可用（被 NSCoder.string(for:) 取代），这里手拼 "x,y,w,h"。
+func rectString(_ rect: CGRect) -> String {
+    "\(rect.origin.x),\(rect.origin.y),\(rect.size.width),\(rect.size.height)"
 }
 
 // MARK: - Metal
