@@ -4,7 +4,7 @@
 
 它不碰 `app_faicad` 的任何代码，只用一个空壳 App + 一个 XCTest Bundle + 一段 JS 探针，把这件事拆成四道门禁和一组数据点。
 
-## 实测结果（2026-12-07，run #6）
+## 实测结果（2026-12-07）
 
 | 项 | macos-15（arm64，3 核 M1 / 7 GB） | macos-15-intel（x86_64，4 核 / 14 GB） |
 |---|---|---|
@@ -21,6 +21,11 @@
 | SwiftPM 直产 macabi | ✅ 空包 / `import UIKit` 都过 | ✅ |
 
 结论：**arm64 runner 能承担 Catalyst 的编译门禁 + 逻辑测试 + 有限渲染验证**；Intel runner 只适合出 x86_64 切片。CI 是 1x 非 Retina、固定分辨率、半虚拟 GPU（arm64 可跑 WebGL2，Intel 残废），所以视觉与性能结论必须真机。
+
+矩阵改成"arm64 常年跑、Intel 手动跑"之后复测过两轮，都全绿：
+
+- `47744536002`（push）：`规划矩阵` 3 s + `macos-15 / arm64` 2 m 22 s，5/5 通过，**没有 Intel job**。
+- `47744897626`（dispatch + `include_intel`）：arm64 5/5、Intel 5/5，通用二进制 `x86_64 arm64` 合成成功。
 
 ## 四道门禁
 
@@ -117,6 +122,7 @@ Tests/CatalystProbeTests.swift     5 个用例，2 个是门禁，3 个只记数
 7. **bash 变量紧贴中文标点会被吞进变量名**：`$PLATFORM_ID（…` 在 `set -u` 下报 `unbound variable`，必须写 `${PLATFORM_ID}`。
 8. **`macos-14` 已退役**：2026-11-02 起不可用，别写这个 label。Intel 用 `macos-15-intel`。
 9. **成本**：macOS 分钟约 $0.062，Linux 是 $0.006。所以矩阵默认只调度 arm64（约 4 分钟），Intel runner 只在 `workflow_dispatch` 且勾了 `include_intel` 时才跑（约 6 分钟，且那台机器 WebGL 残废）。
+10. **job 级 `if` 不能引用 `matrix`**：`jobs.<id>.if` 的求值早于矩阵展开，写 `if: matrix.xxx` 会让整个 workflow 直接判非法——run 页面只显示 "This run likely failed because of a workflow file issue"，一个 job 都不生成，日志里什么都没有。要按条件增减矩阵条目，只能在上游 job 里产出 `{"include":[…]}` 再交给 `fromJSON`（本工程的 `plan` job 就是这么做的，3 s）。
 
 ## 为什么默认只跑 arm64（2026-12-07 决策）
 
